@@ -55,7 +55,7 @@ server:
 
 anthropic:
   api_key: "${ANTHROPIC_API_KEY}"   # API key — env var substitution supported
-  model: "claude-sonnet-4-20250514" # Model (default: claude-sonnet-4-20250514)
+  model: "claude-sonnet-4-6"                # Model (default: claude-sonnet-4-6)
   max_tokens: 1024                  # Max tokens per response (default: 1024)
 
 storage:

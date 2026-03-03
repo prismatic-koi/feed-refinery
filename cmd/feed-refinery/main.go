@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joho/godotenv"
 	"github.com/prismatic-koi/feed-refinery/internal/config"
 	"github.com/prismatic-koi/feed-refinery/internal/fetch"
 	"github.com/prismatic-koi/feed-refinery/internal/llm"
@@ -38,6 +39,11 @@ func run() int {
 		Level: slog.LevelInfo,
 	}))
 	slog.SetDefault(logger)
+
+	// Load .env if present — silently ignored if the file doesn't exist.
+	if err := godotenv.Load(); err == nil {
+		slog.Info("loaded .env file")
+	}
 
 	// Load configuration.
 	cfg, err := config.Load(*configPath)

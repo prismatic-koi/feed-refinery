@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
@@ -95,7 +96,7 @@ func (c *Client) Classify(ctx context.Context, articleText string, recentEventKe
 	}
 
 	var resp ClassifyResponse
-	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+	if err := json.Unmarshal([]byte(stripCodeFence(raw)), &resp); err != nil {
 		return nil, fmt.Errorf("parsing classify response JSON: %w\nraw response: %s", err, raw)
 	}
 	if err := validateClassifyResponse(&resp); err != nil {
@@ -118,7 +119,7 @@ func (c *Client) Dedup(ctx context.Context, existingSummary, newArticleText stri
 	}
 
 	var resp DedupResponse
-	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+	if err := json.Unmarshal([]byte(stripCodeFence(raw)), &resp); err != nil {
 		return nil, fmt.Errorf("parsing dedup response JSON: %w\nraw response: %s", err, raw)
 	}
 	return &resp, nil
@@ -195,6 +196,22 @@ func isRetryable(err error) bool {
 		return retryableStatusCodes[apiErr.StatusCode]
 	}
 	return false
+}
+
+// stripCodeFence removes markdown code-fence wrappers that some LLMs add
+// around JSON output despite being asked for raw JSON.  It handles both
+// ```json ... ``` and plain ``` ... ``` variants, trimming surrounding
+// whitespace before and after removal.
+func stripCodeFence(s string) string {
+	s = strings.TrimSpace(s)
+	for _, prefix := range []string{"```json", "```"} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimPrefix(s, prefix)
+			s = strings.TrimSuffix(s, "```")
+			return strings.TrimSpace(s)
+		}
+	}
+	return s
 }
 
 // validateClassifyResponse returns an error if required fields are missing.

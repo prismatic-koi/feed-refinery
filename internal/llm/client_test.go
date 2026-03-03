@@ -442,3 +442,82 @@ func TestClassify_ContextCancelled(t *testing.T) {
 		t.Fatal("expected error for cancelled context")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// stripCodeFence
+// ---------------------------------------------------------------------------
+
+func TestStripCodeFence(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "no fence",
+			input: `{"key":"value"}`,
+			want:  `{"key":"value"}`,
+		},
+		{
+			name:  "json fence",
+			input: "```json\n{\"key\":\"value\"}\n```",
+			want:  `{"key":"value"}`,
+		},
+		{
+			name:  "plain fence",
+			input: "```\n{\"key\":\"value\"}\n```",
+			want:  `{"key":"value"}`,
+		},
+		{
+			name:  "fence with surrounding whitespace",
+			input: "  ```json\n{\"key\":\"value\"}\n```  ",
+			want:  `{"key":"value"}`,
+		},
+		{
+			name:  "empty string",
+			input: "",
+			want:  "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stripCodeFence(tc.input)
+			if got != tc.want {
+				t.Errorf("stripCodeFence(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Classify — code-fence-wrapped JSON response
+// ---------------------------------------------------------------------------
+
+func TestClassify_CodeFenceWrappedResponse(t *testing.T) {
+	want := ClassifyResponse{
+		EventKey:   "fence-test-2026",
+		EventTitle: "Code Fence Test",
+		Summary:    "Claude wrapped its response in markdown fences.",
+	}
+	body, _ := json.Marshal(want)
+	fenced := "```json\n" + string(body) + "\n```"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, anthropicResponse(fenced))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	got, err := c.Classify(t.Context(), "article text", nil, nil)
+	if err != nil {
+		t.Fatalf("Classify with fenced response: %v", err)
+	}
+	if got.EventKey != want.EventKey {
+		t.Errorf("EventKey = %q, want %q", got.EventKey, want.EventKey)
+	}
+	if got.Summary != want.Summary {
+		t.Errorf("Summary = %q, want %q", got.Summary, want.Summary)
+	}
+}

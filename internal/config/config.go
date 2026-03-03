@@ -139,7 +139,7 @@ func applyDefaults(cfg *Config) {
 		cfg.Server.Address = ":8080"
 	}
 	if cfg.Anthropic.Model == "" {
-		cfg.Anthropic.Model = "claude-sonnet-4-20250514"
+		cfg.Anthropic.Model = "claude-sonnet-4-6"
 	}
 	if cfg.Anthropic.MaxTokens == 0 {
 		cfg.Anthropic.MaxTokens = 1024

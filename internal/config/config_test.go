@@ -23,7 +23,7 @@ server:
   address: ":9090"
 anthropic:
   api_key: "test-key-123"
-  model: "claude-sonnet-4-20250514"
+  model: "claude-sonnet-4-6"
   max_tokens: 2048
 storage:
   path: "./test.db"
@@ -54,8 +54,8 @@ feeds:
 	if cfg.Anthropic.APIKey != "test-key-123" {
 		t.Errorf("anthropic.api_key = %q, want %q", cfg.Anthropic.APIKey, "test-key-123")
 	}
-	if cfg.Anthropic.Model != "claude-sonnet-4-20250514" {
-		t.Errorf("anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-sonnet-4-20250514")
+	if cfg.Anthropic.Model != "claude-sonnet-4-6" {
+		t.Errorf("anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-sonnet-4-6")
 	}
 	if cfg.Anthropic.MaxTokens != 2048 {
 		t.Errorf("anthropic.max_tokens = %d, want %d", cfg.Anthropic.MaxTokens, 2048)
@@ -121,8 +121,8 @@ feeds:
 	if cfg.Server.Address != ":8080" {
 		t.Errorf("default server.address = %q, want %q", cfg.Server.Address, ":8080")
 	}
-	if cfg.Anthropic.Model != "claude-sonnet-4-20250514" {
-		t.Errorf("default anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-sonnet-4-20250514")
+	if cfg.Anthropic.Model != "claude-sonnet-4-6" {
+		t.Errorf("default anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-sonnet-4-6")
 	}
 	if cfg.Anthropic.MaxTokens != 1024 {
 		t.Errorf("default anthropic.max_tokens = %d, want %d", cfg.Anthropic.MaxTokens, 1024)

@@ -6,7 +6,7 @@ server:
 
 anthropic:
   api_key: "${ANTHROPIC_API_KEY}"         # Env var substitution supported
-  model: "claude-sonnet-4-20250514"            # Model to use for summarisation
+  model: "claude-sonnet-4-6"                  # Model to use for summarisation
   max_tokens: 1024                        # Max tokens per LLM response
 
 storage:
