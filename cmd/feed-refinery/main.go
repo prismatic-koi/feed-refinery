@@ -92,9 +92,11 @@ func run() int {
 
 		proc := pipeline.New(
 			pipeline.Config{
-				FeedSlug:      f.Slug,
-				FeedURL:       f.URL,
-				RetainedItems: retainedItems,
+				FeedSlug:         f.Slug,
+				FeedURL:          f.URL,
+				RetainedItems:    retainedItems,
+				DisableDedup:     !f.EffectiveDedup(),
+				SkipContentFetch: !f.EffectiveFetchContent(),
 			},
 			feedFetcher,
 			articleFetcher,
@@ -113,6 +115,7 @@ func run() int {
 			Name:          f.Name,
 			URL:           f.URL,
 			RetainedItems: retainedItems,
+			ExcludeTags:   f.ExcludeTags,
 		}
 	}
 

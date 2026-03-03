@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,6 +48,15 @@ type Config struct {
 	// Workers controls how many articles are processed concurrently within a
 	// single feed run.  Defaults to defaultWorkers.
 	Workers int
+	// DisableDedup skips the second LLM dedup call for feeds where each article
+	// is inherently unique (e.g. blogs, lifestyle feeds). Defaults to false
+	// (dedup enabled).
+	DisableDedup bool
+	// SkipContentFetch skips fetching the full article text from the link and
+	// uses the RSS title + description instead. Set this for feeds (e.g.
+	// Medium, Substack) where the RSS already contains the full content or
+	// where the link returns 403. Defaults to false (content fetch enabled).
+	SkipContentFetch bool
 }
 
 // Processor orchestrates the processing pipeline for a single feed.
@@ -81,32 +91,62 @@ func New(
 }
 
 // Run executes one full processing cycle for the feed:
-//  1. Fetch feed items.
-//  2. Filter out already-seen GUIDs and insert new ones as pending articles.
-//  3. Process each pending article concurrently (extract text → classify →
+//  1. Reset any previously-errored articles back to pending so they are retried.
+//  2. Fetch feed items.
+//  3. Filter out already-seen GUIDs and insert new ones as pending articles.
+//  4. Process each pending article concurrently (extract text → classify →
 //     dedup → store).
 func (p *Processor) Run(ctx context.Context) error {
 	p.logger.Info("starting feed run")
 
-	// Step 1: Fetch feed items.
+	// Step 1: Reset error articles for retry.
+	resetCount, err := p.store.ResetErrorArticles(ctx, p.cfg.FeedSlug)
+	if err != nil {
+		// Non-fatal: log and continue. We don't want a retry reset failure
+		// to block the rest of the run.
+		p.logger.Warn("failed to reset error articles", "error", err)
+	} else if resetCount > 0 {
+		p.logger.Info("error articles reset for retry", "count", resetCount)
+	}
+
+	// Step 2: Fetch feed items.
 	items, err := p.feedFetcher.Fetch(ctx, p.cfg.FeedURL)
 	if err != nil {
 		return fmt.Errorf("fetching feed %s: %w", p.cfg.FeedSlug, err)
 	}
 	p.logger.Info("feed fetched", "items", len(items))
 
-	// Step 2: Filter new items and insert them as pending articles.
+	// Step 3: Filter new items and insert them as pending articles.
 	newArticles, err := p.insertNewArticles(ctx, items)
 	if err != nil {
 		return fmt.Errorf("inserting new articles for %s: %w", p.cfg.FeedSlug, err)
 	}
 	p.logger.Info("new articles queued", "count", len(newArticles))
 
+	// Also pick up any articles already pending in the store (e.g. error
+	// articles that were just reset, or articles left pending from a previous
+	// interrupted run). Merge them, deduplicating by ID.
+	pendingFromStore, err := p.store.PendingArticles(ctx, p.cfg.FeedSlug)
+	if err != nil {
+		p.logger.Warn("failed to fetch pending articles from store", "error", err)
+	} else {
+		seen := make(map[int64]struct{}, len(newArticles))
+		for _, a := range newArticles {
+			seen[a.ID] = struct{}{}
+		}
+		for _, a := range pendingFromStore {
+			if _, ok := seen[a.ID]; !ok {
+				newArticles = append(newArticles, a)
+			}
+		}
+	}
+	p.logger.Info("total articles to process", "count", len(newArticles))
+
 	if len(newArticles) == 0 {
 		return nil
 	}
 
-	// Step 3: Process articles concurrently.
+	// Step 4: Process articles concurrently.
 	p.processArticles(ctx, newArticles)
 
 	p.logger.Info("feed run complete")
@@ -129,12 +169,13 @@ func (p *Processor) insertNewArticles(ctx context.Context, items []fetch.FeedIte
 		}
 
 		a := &store.Article{
-			FeedSlug:      p.cfg.FeedSlug,
-			GUID:          item.GUID,
-			OriginalTitle: item.Title,
-			OriginalLink:  item.Link,
-			PublishedAt:   item.PublishedAt,
-			Status:        "pending",
+			FeedSlug:       p.cfg.FeedSlug,
+			GUID:           item.GUID,
+			OriginalTitle:  item.Title,
+			OriginalLink:   item.Link,
+			RSSDescription: item.Description,
+			PublishedAt:    item.PublishedAt,
+			Status:         "pending",
 		}
 		id, err := p.store.InsertArticle(ctx, a)
 		if err != nil {
@@ -187,24 +228,48 @@ func (p *Processor) processArticles(ctx context.Context, articles []store.Articl
 //  1. Fetch full article text.
 //  2. Call LLM classify.
 //  3. Upsert tags.
-//  4. Look up event by key.
+//  4. Look up event by key (always — even when dedup is disabled, to prevent
+//     race-condition UNIQUE constraint violations from concurrent inserts).
 //  5a. New event → insert event, link tags.
-//  5b. Existing event → call LLM dedup → conditionally update.
+//  5b. Existing event + dedup enabled → call LLM dedup → conditionally update.
+//  5c. Existing event + dedup disabled → link article without LLM call.
 func (p *Processor) processArticle(ctx context.Context, a store.Article) error {
 	log := p.logger.With("guid", a.GUID, "article_id", a.ID)
 	log.Debug("processing article", "link", a.OriginalLink)
 
 	// --- 1. Fetch full article text ---
-	content, err := p.articleFetch.Fetch(ctx, a.OriginalLink)
-	if err != nil {
-		errMsg := err.Error()
-		_ = p.store.UpdateArticleStatus(ctx, a.ID, "error", &errMsg, nil, false)
-		return fmt.Errorf("fetching article content: %w", err)
-	}
-
-	if err := p.store.UpdateArticleFullText(ctx, a.ID, content.Text); err != nil {
-		// Non-fatal: we still have the text in memory.
-		log.Warn("failed to persist article full text", "error", err)
+	var articleText string
+	if p.cfg.SkipContentFetch {
+		// Use RSS content directly — no HTTP fetch.
+		if a.RSSDescription == "" {
+			errMsg := "fetch_content disabled but RSS description is empty"
+			_ = p.store.UpdateArticleStatus(ctx, a.ID, "error", &errMsg, nil, false)
+			return fmt.Errorf("%s: guid=%s", errMsg, a.GUID)
+		}
+		articleText = a.OriginalTitle + "\n\n" + a.RSSDescription
+		log.Debug("using RSS content (content fetch disabled)", "link", a.OriginalLink)
+	} else {
+		content, err := p.articleFetch.Fetch(ctx, a.OriginalLink)
+		if err != nil {
+			if a.RSSDescription == "" {
+				// No fallback available: mark as error and skip.
+				errMsg := err.Error()
+				_ = p.store.UpdateArticleStatus(ctx, a.ID, "error", &errMsg, nil, false)
+				return fmt.Errorf("fetching article content (no RSS fallback): %w", err)
+			}
+			// Fall back to RSS title + description snippet.
+			log.Warn("full-text fetch failed, falling back to RSS content",
+				"link", a.OriginalLink,
+				"error", err,
+			)
+			articleText = a.OriginalTitle + "\n\n" + a.RSSDescription
+		} else {
+			articleText = content.Text
+			if err := p.store.UpdateArticleFullText(ctx, a.ID, content.Text); err != nil {
+				// Non-fatal: we still have the text in memory.
+				log.Warn("failed to persist article full text", "error", err)
+			}
+		}
 	}
 
 	// --- 2. Classify with LLM ---
@@ -222,11 +287,24 @@ func (p *Processor) processArticle(ctx context.Context, a store.Article) error {
 		tagNames[i] = t.Name
 	}
 
-	classifyResp, err := p.llmClient.Classify(ctx, content.Text, recentKeys, tagNames)
+	classifyResp, err := p.llmClient.Classify(ctx, articleText, recentKeys, tagNames)
 	if err != nil {
 		errMsg := err.Error()
 		_ = p.store.UpdateArticleStatus(ctx, a.ID, "error", &errMsg, nil, false)
 		return fmt.Errorf("LLM classify: %w", err)
+	}
+
+	// Reject classify responses with a degenerate event key — the LLM returns
+	// "none" when it cannot identify a discrete real-world event (e.g. listicles,
+	// opinion columns, horoscopes).  These cannot be safely deduplicated and
+	// should not appear in the output feed.
+	if classifyResp.EventKey == "" || classifyResp.EventKey == "none" {
+		log.Info("skipping article with no identifiable event",
+			"event_key", classifyResp.EventKey,
+			"title", a.OriginalTitle,
+		)
+		_ = p.store.UpdateArticleStatus(ctx, a.ID, "skipped", nil, nil, false)
+		return nil
 	}
 
 	log.Debug("classified",
@@ -247,18 +325,34 @@ func (p *Processor) processArticle(ctx context.Context, a store.Article) error {
 	}
 
 	// --- 4. Check for existing event ---
+	// Always look up by event key, even when dedup is disabled. This prevents
+	// a race condition where two concurrent goroutines generate the same event
+	// key and both attempt InsertEvent, causing a UNIQUE constraint violation.
 	existing, err := p.store.EventByKey(ctx, p.cfg.FeedSlug, classifyResp.EventKey)
 	if err != nil {
 		return fmt.Errorf("querying event by key %q: %w", classifyResp.EventKey, err)
 	}
 
-	if existing == nil {
-		// --- 5a. New event ---
-		return p.handleNewEvent(ctx, a, classifyResp, tagIDs, log)
+	if existing != nil {
+		if p.cfg.DisableDedup {
+			// Dedup disabled: skip the second LLM call. Just link this article
+			// to the existing event without updating the event itself.
+			eventID := existing.ID
+			if err := p.store.UpdateArticleStatus(ctx, a.ID, "processed", nil, &eventID, false); err != nil {
+				log.Warn("failed to update article status", "error", err)
+			}
+			log.Info("article linked to existing event (dedup disabled)",
+				"event_key", existing.EventKey,
+				"event_id", existing.ID,
+			)
+			return nil
+		}
+		// --- 5b. Existing event: dedup check ---
+		return p.handleExistingEvent(ctx, a, articleText, classifyResp, existing, tagIDs, log)
 	}
 
-	// --- 5b. Existing event: dedup check ---
-	return p.handleExistingEvent(ctx, a, content.Text, classifyResp, existing, tagIDs, log)
+	// --- 5a. New event ---
+	return p.handleNewEvent(ctx, a, classifyResp, tagIDs, log)
 }
 
 // handleNewEvent creates a new event record and links it to the article.
@@ -384,16 +478,119 @@ func (p *Processor) handleExistingEvent(
 }
 
 // upsertTags persists each topic tag and returns their IDs.
+// Each tag is normalised against the current tag list before insertion to
+// avoid near-duplicate variants (e.g. "gloriavale-christian-community" when
+// "gloriavale" already exists).
 func (p *Processor) upsertTags(ctx context.Context, topics []string) ([]int64, error) {
+	existing, err := p.store.AllTags(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetching tags for normalisation: %w", err)
+	}
+	existingNames := make([]string, len(existing))
+	for i, t := range existing {
+		existingNames[i] = t.Name
+	}
+
 	ids := make([]int64, 0, len(topics))
 	for _, topic := range topics {
-		id, err := p.store.UpsertTag(ctx, topic)
+		normalised := normaliseTag(topic, existingNames)
+		id, err := p.store.UpsertTag(ctx, normalised)
 		if err != nil {
-			return nil, fmt.Errorf("upserting tag %q: %w", topic, err)
+			return nil, fmt.Errorf("upserting tag %q: %w", normalised, err)
 		}
 		ids = append(ids, id)
+		// Keep existingNames up to date within this batch so subsequent tags
+		// in the same article benefit from tags just committed.
+		found := false
+		for _, n := range existingNames {
+			if n == normalised {
+				found = true
+				break
+			}
+		}
+		if !found {
+			existingNames = append(existingNames, normalised)
+		}
 	}
 	return ids, nil
+}
+
+// normaliseTag returns the best matching existing tag for candidate, or
+// candidate itself if no sufficiently close match exists.
+//
+// Matching is done by splitting both slugs on "-" and computing token overlap.
+// If the shorter slug's tokens are all contained in the longer slug's tokens
+// (i.e. the longer is a multi-word expansion of the shorter), the shorter
+// existing tag wins. This catches cases like:
+//
+//	candidate "gloriavale-christian-community", existing "gloriavale" → "gloriavale"
+//	candidate "wellington-city-council",        existing "wellington"  → no match (only 1/3 tokens)
+//	candidate "ipca",                           existing "iran"        → no match (different tokens)
+func normaliseTag(candidate string, existing []string) string {
+	candidateTokens := strings.Split(candidate, "-")
+	candidateSet := tokenSet(candidateTokens)
+
+	bestMatch := candidate
+	bestLen := len(candidateTokens)
+
+	for _, ex := range existing {
+		exTokens := strings.Split(ex, "-")
+		exSet := tokenSet(exTokens)
+
+		shorter, longer := exSet, candidateSet
+		shorterLen, longerLen := len(exTokens), len(candidateTokens)
+		if len(exTokens) > len(candidateTokens) {
+			shorter, longer = candidateSet, exSet
+			shorterLen, longerLen = len(candidateTokens), len(exTokens)
+		}
+
+		// Only collapse if the shorter is strictly shorter (not equal length,
+		// which would just be a synonym we can't resolve), has at least 2 tokens
+		// (single-token tags like "wellington" are too generic to swallow specific
+		// entity slugs like "wellington-city-council"), and all of the shorter's
+		// tokens appear in the longer.
+		if longerLen <= shorterLen {
+			continue
+		}
+		if shorterLen < 2 {
+			continue
+		}
+		if !allContained(shorter, longer) {
+			continue
+		}
+		// Prefer the shortest existing match.
+		if shorterLen < bestLen {
+			// The shorter of the two is the existing tag only when exTokens is
+			// the shorter side.
+			if len(exTokens) < len(candidateTokens) {
+				bestMatch = ex
+				bestLen = len(exTokens)
+			}
+			// If candidate is the shorter side it means the existing tag is
+			// more specific than us — leave candidate as-is.
+		}
+	}
+
+	return bestMatch
+}
+
+// tokenSet converts a slice of tokens into a set (map) for O(1) lookup.
+func tokenSet(tokens []string) map[string]struct{} {
+	s := make(map[string]struct{}, len(tokens))
+	for _, t := range tokens {
+		s[t] = struct{}{}
+	}
+	return s
+}
+
+// allContained returns true if every key in subset exists in superset.
+func allContained(subset, superset map[string]struct{}) bool {
+	for k := range subset {
+		if _, ok := superset[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // marshalSummary converts a ClassifyResponse into the JSON stored in

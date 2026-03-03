@@ -16,6 +16,7 @@ type FeedItem struct {
 	GUID        string
 	Title       string
 	Link        string
+	Description string // RSS description/snippet; used as fallback when full-text fetch fails.
 	PublishedAt *time.Time
 }
 
@@ -46,6 +47,7 @@ func (f *FeedFetcher) Fetch(ctx context.Context, feedURL string) ([]FeedItem, er
 			GUID:        itemGUID(item),
 			Title:       item.Title,
 			Link:        item.Link,
+			Description: item.Description,
 			PublishedAt: item.PublishedParsed,
 		}
 		items = append(items, fi)

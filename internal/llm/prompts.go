@@ -12,13 +12,20 @@ import (
 // and tag the article.
 const classifySystemPrompt = `You are a news distillation assistant. Given a news article, extract only verifiable facts, remove sensationalist language and speculation, note important implications that follow logically from stated facts, and assign a normalised event key for deduplication.
 
+Accuracy and completeness matter. Read the article carefully before summarising. Do not omit specific named figures, dates, monetary amounts, or sequences of events that are material to understanding what happened — these details are what distinguish a precise summary from a vague one. If the article contains a notable admission, reversal, or procedural detail (e.g. a defendant changing their plea mid-trial, a government body receiving no response to a submission), include it.
+
 You will receive a list of recent event keys from this feed source. If this article is about one of those existing events, reuse that exact event key. Otherwise, create a new one.
 
 Event keys should be lowercase, hyphenated, specific, and stable. Format:
 <brief-topic>-<distinguishing-detail>-<year>
 Examples: "sec-coinbase-investigation-2026", "eu-ai-act-enforcement-2026"
 
-You will also receive a list of existing tags. Reuse existing tags wherever applicable for consistency. Only introduce a new tag when no existing tag fits. Tags should be broad, reusable categories (e.g. "ai", "cybersecurity", "climate", "regulation", "finance") — not article-specific phrases. Always lowercase. Assign 2-5 tags per article.
+You will also receive a list of existing tags. Reuse existing tags wherever applicable for consistency. Assign two kinds of tags:
+
+1. Broad topic/category tags — reusable across many articles (e.g. "crime", "courts", "climate", "regulation", "finance", "health"). Prefer reusing existing tags for these.
+2. Specific entity tags — named people, organisations, places, legislation, court cases, or other proper nouns directly involved in this article (e.g. "howard-temple", "gloriavale", "high-court", "hmnzs-manawanui", "wellington-city-council"). Always create these even if they are new.
+
+All tags lowercase and hyphenated. Assign 5-12 tags per article.
 
 Respond in JSON only, with no markdown fencing or extra commentary:
 {

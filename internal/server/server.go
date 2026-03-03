@@ -29,6 +29,9 @@ type FeedMeta struct {
 	URL string
 	// RetainedItems is how many events to include in the output feed.
 	RetainedItems int
+	// ExcludeTags is a list of tags; events tagged with any of these are
+	// excluded from the output feed.
+	ExcludeTags []string
 }
 
 // Server is the HTTP server for feed-refinery.
@@ -148,9 +151,20 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 
 // buildFeed queries the events table and returns a valid RSS 2.0 XML string.
 func (s *Server) buildFeed(ctx context.Context, meta FeedMeta) (string, error) {
-	events, err := s.store.EventsForFeed(ctx, meta.Slug, meta.RetainedItems)
+	// Fetch more events than needed to allow for tag-based exclusions.
+	fetchLimit := meta.RetainedItems
+	if len(meta.ExcludeTags) > 0 {
+		fetchLimit = meta.RetainedItems * 3
+	}
+	events, err := s.store.EventsForFeed(ctx, meta.Slug, fetchLimit)
 	if err != nil {
 		return "", fmt.Errorf("querying events for feed %s: %w", meta.Slug, err)
+	}
+
+	// Build exclusion set for O(1) lookup.
+	excludeSet := make(map[string]struct{}, len(meta.ExcludeTags))
+	for _, t := range meta.ExcludeTags {
+		excludeSet[t] = struct{}{}
 	}
 
 	feed := &feeds.Feed{
@@ -161,6 +175,19 @@ func (s *Server) buildFeed(ctx context.Context, meta FeedMeta) (string, error) {
 	}
 
 	for _, ev := range events {
+		if len(excludeSet) > 0 {
+			excluded := false
+			for _, tag := range ev.Tags {
+				if _, ok := excludeSet[tag]; ok {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
+		}
+
 		item, err := eventToItem(ev)
 		if err != nil {
 			// Log and skip malformed events rather than aborting the whole feed.
@@ -172,6 +199,9 @@ func (s *Server) buildFeed(ctx context.Context, meta FeedMeta) (string, error) {
 			continue
 		}
 		feed.Items = append(feed.Items, item)
+		if len(feed.Items) >= meta.RetainedItems {
+			break
+		}
 	}
 
 	rss, err := feed.ToRss()
@@ -184,7 +214,7 @@ func (s *Server) buildFeed(ctx context.Context, meta FeedMeta) (string, error) {
 // eventToItem converts a store.Event into a gorilla/feeds Item.
 // The item description is the structured summary rendered as readable text.
 func eventToItem(ev store.Event) (*feeds.Item, error) {
-	description, err := renderSummary(ev.Summary)
+	description, err := renderSummary(ev.Summary, ev.Tags)
 	if err != nil {
 		return nil, fmt.Errorf("rendering summary: %w", err)
 	}
@@ -201,7 +231,7 @@ func eventToItem(ev store.Event) (*feeds.Item, error) {
 
 // renderSummary converts the JSON-encoded ArticleSummary stored in
 // events.summary into an HTML string suitable for an RSS description field.
-func renderSummary(summaryJSON string) (string, error) {
+func renderSummary(summaryJSON string, tags []string) (string, error) {
 	// Attempt to parse as the canonical ArticleSummary shape.
 	var s pipeline.ArticleSummary
 	if err := json.Unmarshal([]byte(summaryJSON), &s); err != nil {
@@ -233,6 +263,16 @@ func renderSummary(summaryJSON string) (string, error) {
 		for _, imp := range s.Implications {
 			sb.WriteString("<li>")
 			sb.WriteString(htmlEscape(imp))
+			sb.WriteString("</li>")
+		}
+		sb.WriteString("</ul>")
+	}
+
+	if len(tags) > 0 {
+		sb.WriteString("<p><strong>Tags</strong></p><ul>")
+		for _, tag := range tags {
+			sb.WriteString("<li>")
+			sb.WriteString(htmlEscape(tag))
 			sb.WriteString("</li>")
 		}
 		sb.WriteString("</ul>")

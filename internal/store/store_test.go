@@ -408,12 +408,22 @@ func TestAllTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllTags: %v", err)
 	}
-	if len(tags) != 3 {
-		t.Fatalf("expected 3 tags, got %d", len(tags))
+	// Migration v2 pre-seeds canonical tags; assert that our 3 upserted tags are
+	// present in the result (which is sorted by name).
+	found := make(map[string]bool)
+	for _, tag := range tags {
+		found[tag.Name] = true
 	}
-	// Sorted by name.
-	if tags[0].Name != "ai" || tags[1].Name != "cybersecurity" || tags[2].Name != "finance" {
-		t.Errorf("tags = %v", tags)
+	for _, want := range []string{"ai", "cybersecurity", "finance"} {
+		if !found[want] {
+			t.Errorf("tag %q not found in AllTags result", want)
+		}
+	}
+	// Sanity-check sort order: result must be sorted by name.
+	for i := 1; i < len(tags); i++ {
+		if tags[i].Name < tags[i-1].Name {
+			t.Errorf("AllTags result not sorted at index %d: %q < %q", i, tags[i].Name, tags[i-1].Name)
+		}
 	}
 }
 

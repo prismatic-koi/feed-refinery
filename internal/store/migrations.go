@@ -10,7 +10,7 @@ import (
 
 // schemaVersion is incremented when the schema changes. Each version maps to
 // an entry in the migrations slice.
-const schemaVersion = 1
+const schemaVersion = 3
 
 // migration represents a single schema migration step.
 type migration struct {
@@ -82,6 +82,122 @@ CREATE INDEX idx_articles_event ON articles(event_id);
 CREATE INDEX idx_tags_name ON tags(name);
 CREATE INDEX idx_article_tags_tag ON article_tags(tag_id);
 CREATE INDEX idx_event_tags_tag ON event_tags(tag_id);
+		`,
+	},
+	{
+		version:     2,
+		description: "seed canonical broad-topic tags for consistent LLM reuse",
+		sql: `
+-- Broad topic/category tags: stable reusable labels for NZ news.
+-- Entity tags (people, orgs, places) are not seeded here — they emerge naturally.
+-- NZ-specific spellings enforced (behaviour not behavior, defence not defense).
+INSERT OR IGNORE INTO tags (name) VALUES
+  -- Core news domains
+  ('business'),
+  ('courts'),
+  ('crime'),
+  ('defence'),
+  ('economy'),
+  ('education'),
+  ('elections'),
+  ('energy'),
+  ('environment'),
+  ('foreign-affairs'),
+  ('health'),
+  ('housing'),
+  ('immigration'),
+  ('infrastructure'),
+  ('justice-system'),
+  ('local-government'),
+  ('military'),
+  ('politics'),
+  ('public-safety'),
+  ('regulation'),
+  ('science'),
+  ('social-services'),
+  ('sport'),
+  ('technology'),
+  ('transport'),
+  ('weather'),
+  -- NZ identity and politics
+  ('maori'),
+  ('new-zealand'),
+  ('te-tiriti'),
+  ('treaty'),
+  ('pacific'),
+  -- Identity, rights and social justice
+  ('animal-welfare'),
+  ('disability'),
+  ('feminism'),
+  ('gender-policy'),
+  ('hate-crime'),
+  ('lgbtq'),
+  ('queer-politics'),
+  ('race-relations'),
+  ('refugee'),
+  ('trans-healthcare'),
+  ('trans-rights'),
+  ('wealth-inequality'),
+  -- Environment and sustainability
+  ('biodiversity'),
+  ('climate-change'),
+  ('renewable-energy'),
+  ('sustainability'),
+  ('veganism'),
+  ('water-management'),
+  -- Science and technology
+  ('ai'),
+  ('astronomy'),
+  ('botany'),
+  ('devops'),
+  ('food-science'),
+  ('geology'),
+  ('horticulture'),
+  ('kubernetes'),
+  ('linux'),
+  ('mycology'),
+  ('natural-hazards'),
+  ('seismic-research'),
+  -- Health sub-topics
+  ('mental-health'),
+  ('public-health'),
+  -- NZ transport and infrastructure sub-topics
+  ('aviation'),
+  ('cycling'),
+  ('driver-behaviour'),
+  ('earthquakes'),
+  ('ferries'),
+  ('road-safety'),
+  ('urban-planning'),
+  -- Law and justice sub-topics
+  ('appeals'),
+  ('deportation'),
+  ('misconduct'),
+  ('police-conduct'),
+  ('public-consultation'),
+  ('public-spending'),
+  ('sentencing'),
+  ('sexual-abuse'),
+  -- NZ places
+  ('auckland'),
+  ('christchurch'),
+  ('wellington'),
+  -- Lifestyle and culture
+  ('food'),
+  ('homelessness'),
+  ('tourism'),
+  ('travel');
+`,
+	},
+	{
+		version:     3,
+		description: "seed lifestyle/content-type tags for filtering",
+		sql: `
+INSERT OR IGNORE INTO tags (name) VALUES
+  ('astrology'),
+  ('culture'),
+  ('horoscope'),
+  ('opinion');
 `,
 	},
 }

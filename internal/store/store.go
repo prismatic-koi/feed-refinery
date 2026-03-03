@@ -22,22 +22,24 @@ type Event struct {
 	FirstSeen   time.Time
 	LastUpdated time.Time
 	LatestLink  string
+	Tags        []string // Topic tags associated with this event.
 }
 
 // Article represents a single fetched news article.
 type Article struct {
-	ID            int64
-	FeedSlug      string
-	GUID          string
-	OriginalTitle string
-	OriginalLink  string
-	PublishedAt   *time.Time
-	FetchedAt     time.Time
-	FullText      *string
-	EventID       *int64
-	IsNewInfo     bool
-	Status        string // pending | processed | skipped | error
-	ErrorMessage  *string
+	ID             int64
+	FeedSlug       string
+	GUID           string
+	OriginalTitle  string
+	OriginalLink   string
+	RSSDescription string // In-memory only: RSS description/snippet for fallback text extraction.
+	PublishedAt    *time.Time
+	FetchedAt      time.Time
+	FullText       *string
+	EventID        *int64
+	IsNewInfo      bool
+	Status         string // pending | processed | skipped | error
+	ErrorMessage   *string
 }
 
 // Tag represents a normalised topic tag.
@@ -93,6 +95,11 @@ type Store interface {
 	// PendingArticles returns articles in 'pending' status for a feed.
 	PendingArticles(ctx context.Context, feedSlug string) ([]Article, error)
 
+	// ResetErrorArticles resets articles in 'error' status back to 'pending'
+	// for the given feed so they are retried on the next run. It returns the
+	// number of articles reset.
+	ResetErrorArticles(ctx context.Context, feedSlug string) (int64, error)
+
 	// --- Tags ---
 
 	// UpsertTag inserts a tag if it does not exist, and returns its ID either
@@ -128,21 +135,35 @@ func Open(ctx context.Context, dbPath string) (Store, error) {
 		return nil, fmt.Errorf("creating database directory %s: %w", dir, err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	// Embed busy_timeout and WAL mode in the DSN so they apply to every
+	// connection opened by the pool, not just the first one.
+	dsn := dbPath + "?_busy_timeout=10000&_journal_mode=WAL&_foreign_keys=on"
+	if dbPath == ":memory:" {
+		dsn = dbPath
+	}
+
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 
-	// Enable WAL mode and foreign keys.
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL",
-		"PRAGMA foreign_keys=ON",
-		"PRAGMA busy_timeout=5000",
-	}
-	for _, p := range pragmas {
-		if _, err := db.ExecContext(ctx, p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("setting %s: %w", p, err)
+	// SQLite only supports one writer at a time. Using a single connection
+	// eliminates pool-level contention and makes the busy_timeout in the DSN
+	// sufficient for all concurrent callers.
+	db.SetMaxOpenConns(1)
+
+	// Apply pragmas for in-memory databases (DSN params don't work there).
+	if dbPath == ":memory:" {
+		pragmas := []string{
+			"PRAGMA journal_mode=WAL",
+			"PRAGMA foreign_keys=ON",
+			"PRAGMA busy_timeout=10000",
+		}
+		for _, p := range pragmas {
+			if _, err := db.ExecContext(ctx, p); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("setting %s: %w", p, err)
+			}
 		}
 	}
 
@@ -248,7 +269,22 @@ func (s *sqliteStore) EventsForFeed(ctx context.Context, feedSlug string, limit 
 		}
 		events = append(events, e)
 	}
-	return events, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Fetch tags for each event.
+	for i := range events {
+		tags, err := s.TagsForEvent(ctx, events[i].ID)
+		if err != nil {
+			return nil, fmt.Errorf("fetching tags for event %d: %w", events[i].ID, err)
+		}
+		for _, t := range tags {
+			events[i].Tags = append(events[i].Tags, t.Name)
+		}
+	}
+
+	return events, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -329,6 +365,22 @@ func (s *sqliteStore) PendingArticles(ctx context.Context, feedSlug string) ([]A
 		articles = append(articles, a)
 	}
 	return articles, rows.Err()
+}
+
+func (s *sqliteStore) ResetErrorArticles(ctx context.Context, feedSlug string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE articles SET status = 'pending', error_message = NULL
+		WHERE feed_slug = ? AND status = 'error'`,
+		feedSlug,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("resetting error articles for %s: %w", feedSlug, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected after reset: %w", err)
+	}
+	return n, nil
 }
 
 // ---------------------------------------------------------------------------

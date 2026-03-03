@@ -22,9 +22,9 @@ feeds:
     slug: "ars-technica"                  # Output: /feeds/ars-technica.xml
     poll_interval: "15m"                  # Override default for this feed
     retained_items: 75                    # Override default for this feed
-    # FUTURE: topic_filter:
-    #   exclude: ["gaming", "entertainment"]
-    #   include: ["security", "AI", "policy"]
+    # dedup: false                        # Disable dedup (e.g. blogs where each post is unique)
+    # fetch_content: false                # Skip fetching the link; use RSS description instead
+                                          # (e.g. Medium/Substack where the RSS is the full article)
 
   # - name: "Hacker News"
   #   url: "https://hnrss.org/frontpage"

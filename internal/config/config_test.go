@@ -121,11 +121,11 @@ feeds:
 	if cfg.Server.Address != ":8080" {
 		t.Errorf("default server.address = %q, want %q", cfg.Server.Address, ":8080")
 	}
-	if cfg.Anthropic.Model != "claude-sonnet-4-6" {
-		t.Errorf("default anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-sonnet-4-6")
+	if cfg.Anthropic.Model != "claude-haiku-4-5" {
+		t.Errorf("default anthropic.model = %q, want %q", cfg.Anthropic.Model, "claude-haiku-4-5")
 	}
-	if cfg.Anthropic.MaxTokens != 1024 {
-		t.Errorf("default anthropic.max_tokens = %d, want %d", cfg.Anthropic.MaxTokens, 1024)
+	if cfg.Anthropic.MaxTokens != 4096 {
+		t.Errorf("default anthropic.max_tokens = %d, want %d", cfg.Anthropic.MaxTokens, 4096)
 	}
 	if cfg.Storage.Path != "./data/feed-refinery.db" {
 		t.Errorf("default storage.path = %q, want %q", cfg.Storage.Path, "./data/feed-refinery.db")

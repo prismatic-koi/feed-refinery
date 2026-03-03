@@ -847,3 +847,236 @@ func TestProcessArticles_ConcurrencyRespected(t *testing.T) {
 		t.Errorf("max concurrent article fetches = %d, exceeds workers limit %d", got, maxWorkers)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// normaliseTag
+// ---------------------------------------------------------------------------
+
+func TestNormaliseTag(t *testing.T) {
+	cases := []struct {
+		name      string
+		candidate string
+		existing  []string
+		want      string
+	}{
+		{
+			name:      "exact match returns existing",
+			candidate: "gloriavale",
+			existing:  []string{"gloriavale", "crime"},
+			want:      "gloriavale",
+		},
+		{
+			name:      "expansion collapsed to shorter existing",
+			candidate: "gloriavale-christian-community",
+			existing:  []string{"gloriavale-christian", "crime"},
+			want:      "gloriavale-christian",
+		},
+		{
+			name:      "no match returns candidate unchanged",
+			candidate: "hmnzs-manawanui",
+			existing:  []string{"gloriavale", "crime"},
+			want:      "hmnzs-manawanui",
+		},
+		{
+			name:      "single token vs unrelated single token — no collapse",
+			candidate: "iran",
+			existing:  []string{"ipca"},
+			want:      "iran",
+		},
+		{
+			name:      "partial overlap not enough — do not collapse",
+			candidate: "wellington-city-council",
+			existing:  []string{"wellington"},
+			want:      "wellington-city-council",
+		},
+		{
+			name:      "existing is more specific than candidate — keep candidate",
+			candidate: "wellington",
+			existing:  []string{"wellington-city-council"},
+			want:      "wellington",
+		},
+		{
+			name:      "multi-token exact subset — collapse",
+			candidate: "new-zealand-police-force",
+			existing:  []string{"new-zealand-police"},
+			want:      "new-zealand-police",
+		},
+		{
+			name:      "no existing tags — return candidate",
+			candidate: "some-new-tag",
+			existing:  []string{},
+			want:      "some-new-tag",
+		},
+		{
+			name:      "prefer shortest existing match",
+			candidate: "gloriavale-christian-community-nz",
+			existing:  []string{"gloriavale", "gloriavale-christian"},
+			want:      "gloriavale-christian",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normaliseTag(tc.candidate, tc.existing)
+			if got != tc.want {
+				t.Errorf("normaliseTag(%q, %v) = %q, want %q", tc.candidate, tc.existing, got, tc.want)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// DisableDedup — collision avoidance
+// ---------------------------------------------------------------------------
+
+// TestProcessArticle_DisableDedup_DuplicateKeyNoError verifies that when two
+// articles share the same LLM-generated event key and dedup is disabled, the
+// second article is linked to the existing event rather than causing a UNIQUE
+// constraint error.
+func TestProcessArticle_DisableDedup_DuplicateKeyNoError(t *testing.T) {
+	articleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, minimalHTML("Article about the same event."))
+	}))
+	defer articleSrv.Close()
+
+	// Both classify calls return the same event key.
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, anthropicSuccessResponse(classifyRespJSON("shared-event-key-2026", "Shared Event")))
+	}))
+	defer llmSrv.Close()
+
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	p := &Processor{
+		cfg:          Config{FeedSlug: "test-feed", Workers: 1, DisableDedup: true},
+		articleFetch: fetch.NewArticleFetcher(5 * time.Second),
+		llmClient:    newTestLLMClient(llmSrv.URL),
+		store:        st,
+	}
+	p.logger = newSilentLogger()
+
+	// First article: creates the event.
+	a1 := &store.Article{
+		FeedSlug:      "test-feed",
+		GUID:          "guid-first",
+		OriginalTitle: "First Article",
+		OriginalLink:  articleSrv.URL + "/first",
+		Status:        "pending",
+	}
+	id1, err := st.InsertArticle(ctx, a1)
+	if err != nil {
+		t.Fatalf("inserting first article: %v", err)
+	}
+	a1.ID = id1
+
+	if err := p.processArticle(ctx, *a1); err != nil {
+		t.Fatalf("processArticle (first): %v", err)
+	}
+
+	// Second article: same event key — must not error.
+	a2 := &store.Article{
+		FeedSlug:      "test-feed",
+		GUID:          "guid-second",
+		OriginalTitle: "Second Article",
+		OriginalLink:  articleSrv.URL + "/second",
+		Status:        "pending",
+	}
+	id2, err := st.InsertArticle(ctx, a2)
+	if err != nil {
+		t.Fatalf("inserting second article: %v", err)
+	}
+	a2.ID = id2
+
+	if err := p.processArticle(ctx, *a2); err != nil {
+		t.Fatalf("processArticle (second): unexpected error: %v", err)
+	}
+
+	// Both articles should be processed, linked to the same event.
+	ev, err := st.EventByKey(ctx, "test-feed", "shared-event-key-2026")
+	if err != nil || ev == nil {
+		t.Fatalf("EventByKey: ev=%v err=%v", ev, err)
+	}
+
+	rows, err := st.PendingArticles(ctx, "test-feed")
+	if err != nil {
+		t.Fatalf("PendingArticles: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("expected 0 pending articles, got %d", len(rows))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// ResetErrorArticles / retry
+// ---------------------------------------------------------------------------
+
+// TestRun_RetryErrorArticles verifies that articles in error status are reset
+// to pending at the start of a Run and then successfully reprocessed.
+func TestRun_RetryErrorArticles(t *testing.T) {
+	articleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, minimalHTML("Retry article content."))
+	}))
+	defer articleSrv.Close()
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, anthropicSuccessResponse(classifyRespJSON("retry-event-2026", "Retry Story")))
+	}))
+	defer llmSrv.Close()
+
+	// Feed server returns an empty feed so no new articles are injected.
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml")
+		fmt.Fprint(w, minimalAtomFeed(nil))
+	}))
+	defer feedSrv.Close()
+
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	// Pre-insert an article in error state.
+	errMsg := "previous transient error"
+	a := &store.Article{
+		FeedSlug:      "test-feed",
+		GUID:          "guid-error",
+		OriginalTitle: "Error Article",
+		OriginalLink:  articleSrv.URL + "/article",
+		Status:        "error",
+		ErrorMessage:  &errMsg,
+	}
+	id, err := st.InsertArticle(ctx, a)
+	if err != nil {
+		t.Fatalf("inserting article: %v", err)
+	}
+	// Manually set status to error (InsertArticle uses whatever Status is set).
+	if err := st.UpdateArticleStatus(ctx, id, "error", &errMsg, nil, false); err != nil {
+		t.Fatalf("setting article to error: %v", err)
+	}
+
+	p := New(
+		Config{FeedSlug: "test-feed", FeedURL: feedSrv.URL, Workers: 1},
+		fetch.NewFeedFetcher(5*time.Second),
+		fetch.NewArticleFetcher(5*time.Second),
+		newTestLLMClient(llmSrv.URL),
+		st,
+	)
+	// Replace logger with silent one.
+	p.logger = newSilentLogger()
+
+	if err := p.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	// The error article should now be processed with an event.
+	ev, err := st.EventByKey(ctx, "test-feed", "retry-event-2026")
+	if err != nil {
+		t.Fatalf("EventByKey: %v", err)
+	}
+	if ev == nil {
+		t.Fatal("expected event to be created for retried article, got nil")
+	}
+}

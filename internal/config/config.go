@@ -51,6 +51,9 @@ type FeedConfig struct {
 	Slug          string   `yaml:"slug"`
 	PollInterval  Duration `yaml:"poll_interval,omitempty"`
 	RetainedItems *int     `yaml:"retained_items,omitempty"`
+	ExcludeTags   []string `yaml:"exclude_tags,omitempty"`
+	Dedup         *bool    `yaml:"dedup,omitempty"`
+	FetchContent  *bool    `yaml:"fetch_content,omitempty"`
 }
 
 // EffectivePollInterval returns the feed's poll interval, falling back to the
@@ -69,6 +72,26 @@ func (f FeedConfig) EffectiveRetainedItems(def int) int {
 		return *f.RetainedItems
 	}
 	return def
+}
+
+// EffectiveDedup returns whether deduplication is enabled for this feed.
+// Defaults to true if not explicitly set.
+func (f FeedConfig) EffectiveDedup() bool {
+	if f.Dedup != nil {
+		return *f.Dedup
+	}
+	return true
+}
+
+// EffectiveFetchContent returns whether the pipeline should fetch the full
+// article text from the link. Defaults to true. Set fetch_content: false for
+// feeds (e.g. Medium, Substack) where the RSS description already contains the
+// full content and the link returns 403 or adds no value.
+func (f FeedConfig) EffectiveFetchContent() bool {
+	if f.FetchContent != nil {
+		return *f.FetchContent
+	}
+	return true
 }
 
 // Duration is a wrapper around time.Duration that supports YAML unmarshalling
@@ -139,10 +162,10 @@ func applyDefaults(cfg *Config) {
 		cfg.Server.Address = ":8080"
 	}
 	if cfg.Anthropic.Model == "" {
-		cfg.Anthropic.Model = "claude-sonnet-4-6"
+		cfg.Anthropic.Model = "claude-haiku-4-5"
 	}
 	if cfg.Anthropic.MaxTokens == 0 {
-		cfg.Anthropic.MaxTokens = 1024
+		cfg.Anthropic.MaxTokens = 4096
 	}
 	if cfg.Storage.Path == "" {
 		cfg.Storage.Path = "./data/feed-refinery.db"

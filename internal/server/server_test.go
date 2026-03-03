@@ -241,7 +241,7 @@ func TestRenderSummary_FullSummary(t *testing.T) {
 		"key_facts": ["Fact 1", "Fact <2>"],
 		"implications": ["Implication & more"]
 	}`
-	got, err := renderSummary(summaryJSON)
+	got, err := renderSummary(summaryJSON, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestRenderSummary_FullSummary(t *testing.T) {
 
 func TestRenderSummary_EmptyArrays(t *testing.T) {
 	summaryJSON := `{"headline":"H","summary":"Summary only.","key_facts":[],"implications":[]}`
-	got, err := renderSummary(summaryJSON)
+	got, err := renderSummary(summaryJSON, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestRenderSummary_EmptyArrays(t *testing.T) {
 
 func TestRenderSummary_InvalidJSON(t *testing.T) {
 	// Invalid JSON should fall back to a <pre> block, not return an error.
-	got, err := renderSummary("not json at all")
+	got, err := renderSummary("not json at all", nil)
 	if err != nil {
 		t.Fatalf("renderSummary with invalid JSON should not error: %v", err)
 	}
@@ -288,6 +288,34 @@ func TestRenderSummary_InvalidJSON(t *testing.T) {
 	}
 	if !strings.Contains(got, "not json at all") {
 		t.Errorf("expected raw content in fallback: %s", got)
+	}
+}
+
+func TestRenderSummary_Tags(t *testing.T) {
+	summaryJSON := `{"summary":"A story.","key_facts":[],"implications":[]}`
+	tags := []string{"crime", "new-zealand", "courts"}
+	got, err := renderSummary(summaryJSON, tags)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if !strings.Contains(got, "Tags") {
+		t.Errorf("expected Tags section: %s", got)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(got, tag) {
+			t.Errorf("expected tag %q in output: %s", tag, got)
+		}
+	}
+}
+
+func TestRenderSummary_NoTags(t *testing.T) {
+	summaryJSON := `{"summary":"A story.","key_facts":[],"implications":[]}`
+	got, err := renderSummary(summaryJSON, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if strings.Contains(got, "Tags") {
+		t.Errorf("unexpected Tags section when no tags provided: %s", got)
 	}
 }
 
