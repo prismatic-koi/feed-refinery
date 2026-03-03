@@ -10,6 +10,13 @@ import (
 	"github.com/mmcdole/gofeed"
 )
 
+// FeedResult is the parsed output of a feed fetch: the list of items plus
+// feed-level metadata.
+type FeedResult struct {
+	Items    []FeedItem
+	ImageURL string // Channel image or Atom icon URL, empty if not present.
+}
+
 // FeedItem represents a single item from a parsed RSS/Atom feed, containing
 // only the fields the pipeline needs.
 type FeedItem struct {
@@ -33,12 +40,23 @@ func NewFeedFetcher(httpTimeout time.Duration) *FeedFetcher {
 	return &FeedFetcher{parser: parser}
 }
 
-// Fetch retrieves and parses the feed at the given URL, returning a list of
-// items. The context is used for cancellation.
+// Fetch retrieves and parses the feed at the given URL, returning a FeedResult
+// with the list of items and feed-level metadata. The context is used for
+// cancellation.
 func (f *FeedFetcher) Fetch(ctx context.Context, feedURL string) ([]FeedItem, error) {
+	result, err := f.FetchWithMeta(ctx, feedURL)
+	if err != nil {
+		return nil, err
+	}
+	return result.Items, nil
+}
+
+// FetchWithMeta retrieves and parses the feed, returning items plus feed-level
+// metadata such as the channel image URL.
+func (f *FeedFetcher) FetchWithMeta(ctx context.Context, feedURL string) (FeedResult, error) {
 	feed, err := f.parser.ParseURLWithContext(feedURL, ctx)
 	if err != nil {
-		return nil, fmt.Errorf("parsing feed %s: %w", feedURL, err)
+		return FeedResult{}, fmt.Errorf("parsing feed %s: %w", feedURL, err)
 	}
 
 	items := make([]FeedItem, 0, len(feed.Items))
@@ -53,7 +71,12 @@ func (f *FeedFetcher) Fetch(ctx context.Context, feedURL string) ([]FeedItem, er
 		items = append(items, fi)
 	}
 
-	return items, nil
+	var imageURL string
+	if feed.Image != nil && feed.Image.URL != "" {
+		imageURL = feed.Image.URL
+	}
+
+	return FeedResult{Items: items, ImageURL: imageURL}, nil
 }
 
 // itemGUID returns the best unique identifier for a feed item. Falls back to

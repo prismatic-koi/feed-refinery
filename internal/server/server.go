@@ -32,6 +32,9 @@ type FeedMeta struct {
 	// ExcludeTags is a list of tags; events tagged with any of these are
 	// excluded from the output feed.
 	ExcludeTags []string
+	// ImageURL is the channel image or Atom icon URL from the upstream feed,
+	// passed through to the output RSS <image> element.
+	ImageURL string
 }
 
 // Server is the HTTP server for feed-refinery.
@@ -172,6 +175,13 @@ func (s *Server) buildFeed(ctx context.Context, meta FeedMeta) (string, error) {
 		Link:        &feeds.Link{Href: meta.URL},
 		Description: "Event-centric refined feed — deduplicated and distilled by feed-refinery",
 		Updated:     time.Now(),
+	}
+	if meta.ImageURL != "" {
+		feed.Image = &feeds.Image{
+			Url:   meta.ImageURL,
+			Title: meta.Name,
+			Link:  meta.URL,
+		}
 	}
 
 	for _, ev := range events {

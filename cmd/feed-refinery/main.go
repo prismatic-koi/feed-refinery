@@ -116,6 +116,7 @@ func run() int {
 			URL:           f.URL,
 			RetainedItems: retainedItems,
 			ExcludeTags:   f.ExcludeTags,
+			ImageURL:      fetchFeedImageURL(ctx, feedFetcher, f.URL, f.Slug),
 		}
 	}
 
@@ -152,4 +153,18 @@ func run() int {
 
 	fmt.Fprintln(os.Stderr, "feed-refinery stopped")
 	return 0
+}
+
+// fetchFeedImageURL fetches the feed at feedURL and returns the image URL from
+// its metadata. Returns an empty string on any error (non-fatal).
+func fetchFeedImageURL(ctx context.Context, fetcher *fetch.FeedFetcher, feedURL, slug string) string {
+	result, err := fetcher.FetchWithMeta(ctx, feedURL)
+	if err != nil {
+		slog.Warn("could not fetch feed metadata for icon", "slug", slug, "error", err)
+		return ""
+	}
+	if result.ImageURL != "" {
+		slog.Info("feed icon found", "slug", slug, "image_url", result.ImageURL)
+	}
+	return result.ImageURL
 }
