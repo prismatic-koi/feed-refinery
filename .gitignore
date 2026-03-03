@@ -1,0 +1,42 @@
+# Binaries
+/feed-refinery
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test and coverage
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Build output
+/dist/
+/bin/
+
+# Data / runtime
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Config with secrets (use config.example.yaml as template)
+config.yaml
+
+# Environment
+.env
+.envrc
+
+# Go workspace
+go.work
+go.work.sum
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

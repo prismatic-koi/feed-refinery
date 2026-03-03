@@ -1,0 +1,31 @@
+# Feed Refinery configuration
+# Copy this file to config.yaml and edit as needed.
+
+server:
+  address: ":8080"                        # HTTP listen address
+
+anthropic:
+  api_key: "${ANTHROPIC_API_KEY}"         # Env var substitution supported
+  model: "claude-sonnet-4-20250514"            # Model to use for summarisation
+  max_tokens: 1024                        # Max tokens per LLM response
+
+storage:
+  path: "./data/feed-refinery.db"         # SQLite database path
+
+defaults:
+  poll_interval: "30m"                    # How often to check feeds
+  retained_items: 50                      # Events to keep in output feed
+
+feeds:
+  - name: "Ars Technica"
+    url: "https://feeds.arstechnica.com/arstechnica/index"
+    slug: "ars-technica"                  # Output: /feeds/ars-technica.xml
+    poll_interval: "15m"                  # Override default for this feed
+    retained_items: 75                    # Override default for this feed
+    # FUTURE: topic_filter:
+    #   exclude: ["gaming", "entertainment"]
+    #   include: ["security", "AI", "policy"]
+
+  # - name: "Hacker News"
+  #   url: "https://hnrss.org/frontpage"
+  #   slug: "hacker-news"
