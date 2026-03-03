@@ -61,11 +61,19 @@ func (f *FeedFetcher) FetchWithMeta(ctx context.Context, feedURL string) (FeedRe
 
 	items := make([]FeedItem, 0, len(feed.Items))
 	for _, item := range feed.Items {
+		// Prefer item.Description (RSS <description>); fall back to
+		// item.Content (RSS <content:encoded> / Atom <content>) so that feeds
+		// like Medium which omit <description> but include <content:encoded>
+		// still have usable text for the SkipContentFetch path.
+		desc := item.Description
+		if desc == "" {
+			desc = item.Content
+		}
 		fi := FeedItem{
 			GUID:        itemGUID(item),
 			Title:       item.Title,
 			Link:        item.Link,
-			Description: item.Description,
+			Description: desc,
 			PublishedAt: item.PublishedParsed,
 		}
 		items = append(items, fi)
